@@ -1,0 +1,12 @@
+# Environments
+myenv/
+venv/
+env/
+.env
+
+# Python Cache
+__pycache__/
+*.pyc
+
+# Streamlit
+.streamlit/

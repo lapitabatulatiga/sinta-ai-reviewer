@@ -1,0 +1,4 @@
+-- 1. Buat tabel categories (id serial PK, name varchar(100))
+-- 2. Buat tabel products (id serial PK, name varchar(255), price numeric, stock int, category_id int FK)
+-- 3. Tambahkan constraint agar price tidak boleh negatif dan stock minimal 0.
+-- 4. Buat tabel order_details dengan Composite Primary Key (order_id, product_id).
