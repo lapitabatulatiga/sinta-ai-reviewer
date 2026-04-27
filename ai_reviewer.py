@@ -5,6 +5,7 @@ import os
 import requests
 import io
 import json
+from dotenv import load_dotenv # <-- TAMBAHAN BARU
 
 # --- IMPORT LIBRARY GOOGLE GENAI TERBARU ---
 from google import genai
@@ -13,6 +14,10 @@ from google.genai import types
 # ==========================================
 # KONFIGURASI API GEMINI
 # ==========================================
+# Muat isi dari file .env ke dalam sistem
+load_dotenv() 
+
+# Sekarang Python bisa membaca kuncinya dengan benar
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 
 # ==========================================
@@ -70,7 +75,7 @@ def ekstrak_teks_dari_url(url):
 # ==========================================
 # 3. EVALUASI NASKAH UTUH (PROGRESS)
 # ==========================================
-def evaluasi_naskah_gemini(teks_naskah, jenis_ta, judul_ta):
+def evaluasi_naskah_gemini(teks_naskah, jenis_ta, judul_ta, histori_sebelumnya=None):
     jenis_ta = jenis_ta.lower().strip()
     rubric = RUBRIC_SKRIPSI if jenis_ta == 'skripsi' else RUBRIC_PROYEK
     rubric_str = "\n".join([f"- {r['aspect']} ({r['indicator']})" for r in rubric])
@@ -97,6 +102,15 @@ def evaluasi_naskah_gemini(teks_naskah, jenis_ta, judul_ta):
 
     Berikan skor dan justifikasi mendalam untuk setiap aspek dalam rubrik.
     """
+    if histori_sebelumnya:
+        system_instruction += f"""
+        
+        PERHATIAN TENTANG REVISI:
+        Ini adalah evaluasi naskah revisi terbaru. Berikut adalah ringkasan skor dan catatan pada revisi sebelumnya:
+        {histori_sebelumnya}
+        
+        Tugas Tambahan Anda: Bandingkan perbaikannya dengan versi sebelumnya. Apakah ada kenaikan atau penurunan skor di aspek krusial (seperti Metodologi, Implementasi, dll) berdasarkan perbaikan naskah ini? Berikan feedback perbandingan yang jelas dan kalimat penyemangat (Gamifikasi) kepada mahasiswa.
+        """
 
     prompt = f"Jenis TA: {jenis_ta.upper()}\nJudul: {judul_ta}\n\nRubrik Penilaian:\n{rubric_str}\n\nTeks Laporan:\n{teks_naskah[:40000]}"
     
@@ -128,7 +142,8 @@ def evaluasi_naskah_gemini(teks_naskah, jenis_ta, judul_ta):
                         }
                     },
                     "overallFeasibility": {"type": "STRING"},
-                    "recommendation": {"type": "ARRAY", "items": {"type": "STRING"}}
+                    "recommendation": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "perbandingan_revisi": {"type": "STRING", "description": "Jika histori sebelumnya ada, jelaskan perbandingan kenaikan/penurunan nilai dan beri semangat gamifikasi."}
                 },
                 "required": ["title", "saran_judul", "scores", "overallFeasibility", "recommendation"]
             }
@@ -169,7 +184,8 @@ def evaluasi_naskah_gemini(teks_naskah, jenis_ta, judul_ta):
             "skor_total": f"{total_weighted_score:.2f} / 4.00",
             "kesimpulan": result.get("overallFeasibility", "Belum ada kesimpulan."),
             "rekomendasi": result.get("recommendation", []),
-            "rincian_skor": result.get("scores", [])
+            "rincian_skor": result.get("scores", []),
+            "perbandingan_revisi": result.get("perbandingan_revisi", "")
         }
 
     except Exception as e:
@@ -177,7 +193,8 @@ def evaluasi_naskah_gemini(teks_naskah, jenis_ta, judul_ta):
         return {
             "judul": judul_ta, "jenis_ta": jenis_ta.upper(), "skor_total": "0.00 / 4.00",
             "kesimpulan": f"ERROR TERJADI: {str(e)}.",
-            "rekomendasi": ["Perbaiki koneksi atau konfigurasi API Key."], "rincian_skor": []
+            "rekomendasi": ["Perbaiki koneksi atau konfigurasi API Key."], "rincian_skor": [],
+            "perbandingan_revisi": ""
         }
 
 # ==========================================

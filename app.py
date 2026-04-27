@@ -159,10 +159,16 @@ st.markdown("""
         margin-bottom: 15px;
     }
     .wa-bubble {
-        max-width: 75%; padding: 8px 12px;
+        max-width: 85%; padding: 8px 12px;
         border-radius: 8px; font-size: 14.5px;
         position: relative; color: #111b21;
         box-shadow: 0 1px 0.5px rgba(11,20,26,.13);
+    }
+    
+    @media screen and (max-width: 768px) {
+        .wa-bubble {
+            max-width: 95%;
+        }
     }
     .wa-bubble.mine {
         background-color: #dcf8c6; 
@@ -379,16 +385,17 @@ def dashboard_dosen():
                 st.caption("Data skor AI belum tersedia untuk dihitung rata-ratanya.")
                 
             # --- BAGIAN D: TABEL REKAP CEPAT ---
-            st.write("**Tabel Pantau Cepat Administrasi & Progres**")
-            df_rekap = df_pengajuan.copy()
-            st.dataframe(
-                df_rekap[['nama', 'jenis_ta', 'status', 'link_url']],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "link_url": st.column_config.LinkColumn("Link Draft Terakhir")
-                }
-            )
+            with st.expander("Lihat Detail Tabel Mahasiswa"):
+                st.write("**Tabel Pantau Cepat Administrasi & Progres**")
+                df_rekap = df_pengajuan.copy()
+                st.dataframe(
+                    df_rekap[['nama', 'jenis_ta', 'status', 'link_url']],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "link_url": st.column_config.TextColumn("Link/File Dokumen")
+                    }
+                )
         else:
             st.info("Belum ada data pengajuan mahasiswa yang masuk.")
 
@@ -422,21 +429,39 @@ def dashboard_dosen():
             df_pending = df_pengajuan[df_pengajuan['status'].isin(['Menunggu Validasi', 'Ditunda'])]
 
             if not df_pending.empty:
-                pilihan = st.selectbox("Pilih Proposal Mahasiswa:", 
-                                    [f"{r['id_ta']} - {r['nama']} ({r['status']})" for _, r in df_pending.iterrows()])
+                pilihan = st.selectbox("Pilih Proposal Mahasiswa:", [f"{r['id_ta']} - {r['nama']} ({r['status']})" for _, r in df_pending.iterrows()])
                 id_sel = int(pilihan.split(" - ")[0])
                 data = df_pending[df_pending['id_ta'] == id_sel].iloc[0]
                 
                 with st.container(border=True):
                     st.write(f"### {data['judul']}")
                     st.caption(f"Oleh: {data['nama']} | Jenis: {data['jenis_ta']}")
-                    st.markdown(f"[🔗 Buka Dokumen Proposal]({data['link_url']})")
+                    import os
+                    link_doc = data['link_url']
+                    if pd.notna(link_doc) and str(link_doc).startswith('http'):
+                        st.markdown(f"[🔗 Buka Dokumen Proposal (GDrive)]({link_doc})")
+                    elif pd.notna(link_doc) and os.path.exists(str(link_doc)):
+                        with open(link_doc, "rb") as pdf_file:
+                            st.download_button(
+                                label="📥 Download Dokumen Proposal",
+                                data=pdf_file,
+                                file_name=os.path.basename(link_doc),
+                                mime="application/pdf"
+                            )
+                    else:
+                        st.error("❌ File Dokumen tidak ditemukan di server.")
                     
                     # --- TOMBOL CEK AI (ON DEMAND) ---
                     col_ai, _ = st.columns([1, 2])
                     if col_ai.button("🤖 Jalankan Review AI", use_container_width=True):
                         with st.spinner("AI sedang menganalisis naskah..."):
-                            teks_pdf = ai_reviewer.ekstrak_teks_dari_url(data['link_url'])
+                            if pd.notna(link_doc) and str(link_doc).startswith('http'):
+                                teks_pdf = ai_reviewer.ekstrak_teks_dari_url(link_doc)
+                            elif pd.notna(link_doc) and os.path.exists(str(link_doc)):
+                                teks_pdf = ai_reviewer.ekstrak_teks_pdf(link_doc)
+                            else:
+                                teks_pdf = "File tidak ditemukan atau tidak valid."
+                                
                             hasil_ai = ai_reviewer.evaluasi_proposal_gemini(teks_pdf, data['jenis_ta'], data['judul'])
                             # Simpan hasil sementara di session_state
                             st.session_state[f"temp_ai_{id_sel}"] = hasil_ai
@@ -444,26 +469,30 @@ def dashboard_dosen():
                     # Tampilkan Hasil AI jika ada (dari DB atau dari Session)
                     # Kode baru yang lebih aman:
                     # --- AMBIL DATA AI ---
-                    current_ai_result = st.session_state.get(f"temp_ai_{id_sel}") or data.get('hasil_ai_proposal')
-                    res = {} # Siapkan variabel res kosong
+                    ai_session = st.session_state.get(f"temp_ai_{id_sel}")
+                    ai_db = data.get('hasil_ai_proposal')
+                    
+                    # Prioritaskan session, jika tidak ada baru ambil dari DB. Pastikan bukan NaN (float).
+                    current_ai_result = ai_session if ai_session else (ai_db if pd.notna(ai_db) else None)
+                    
+                    res = {} 
                     
                     if current_ai_result:
                         import json
-                        # Pastikan current_ai_result benar-benar diproses menjadi dictionary
                         if isinstance(current_ai_result, str):
                             try:
                                 res = json.loads(current_ai_result)
-                                # Fitur keamanan: Jika terlanjur double-serialize di DB, kita kupas satu lapis lagi
+                                # Lapis keamanan double serialization
                                 if isinstance(res, str):
                                     res = json.loads(res)
                             except Exception as e:
                                 st.error(f"Gagal memuat hasil AI: {e}")
                                 res = {}
-                        else:
+                        elif isinstance(current_ai_result, dict):
                             res = current_ai_result
                             
-                        # Jika res berhasil menjadi dict dan tidak kosong
-                        if res: 
+                        # Pastikan res benar-benar sebuah dictionary yang tidak kosong sebelum memanggil .get()
+                        if isinstance(res, dict) and res: 
                             with st.expander("Hasil Analisis AI", expanded=True):
                                 st.info(f"**Kesimpulan AI:** {res.get('kesimpulan', '')}")
                                 
@@ -484,19 +513,25 @@ def dashboard_dosen():
                     # --- TOMBOL AKSI DOSEN ---
                     btn_tunda, btn_terima, btn_tolak = st.columns(3)
                     
-                    # KUNCI PERBAIKAN: Gunakan json.dumps(res), bukan json.dumps(current_ai_result)
-                    json_to_save = json.dumps(res) if res else None
+                    # Simpan kembali HANYA jika res adalah dictionary yang valid
+                    json_to_save = json.dumps(res) if (isinstance(res, dict) and res) else None
 
                     if btn_tunda.button("⏳ Tunda (Minta Revisi)", use_container_width=True):
                         db.validasi_judul_dosen(id_sel, "Ditunda", komentar, json_to_save)
+                        st.toast('Status diubah menjadi Ditunda. Menunggu revisi mahasiswa.', icon='⏳')
+                        import time; time.sleep(1.2)
                         st.rerun()
                         
                     if btn_terima.button("✅ Terima Proposal", use_container_width=True, type="primary"):
                         db.validasi_judul_dosen(id_sel, "Disetujui", komentar, json_to_save)
+                        st.toast('Proposal berhasil disetujui!', icon='🎉')
+                        import time; time.sleep(1.2)
                         st.rerun()
                         
                     if btn_tolak.button("❌ Tolak Proposal", use_container_width=True):
                         db.validasi_judul_dosen(id_sel, "Ditolak", komentar, json_to_save)
+                        st.toast('Proposal ditolak!', icon='❌')
+                        import time; time.sleep(1.2)
                         st.rerun()
 
             else:
@@ -549,12 +584,20 @@ def dashboard_dosen():
                             
                             # --- BAGIAN B: GRAFIK PERKEMBANGAN (TREN SKOR) ---
                             st.markdown("<br><b>📈 Tren Kualitas Naskah (Skor AI)</b>", unsafe_allow_html=True)
-                            # Balik urutan agar grafik berjalan dari kiri (lama) ke kanan (baru)
                             df_chart = df_ai_valid.copy().iloc[::-1]
-                            # Bersihkan skor menjadi float untuk grafik
                             df_chart['skor_numeric'] = df_chart['skor_ai'].str.split(" ").str[0].astype(float)
                             
-                            st.line_chart(df_chart, x="waktu", y="skor_numeric")
+                            import plotly.express as px
+                            fig = px.line(
+                                df_chart, x='waktu', y='skor_numeric', markers=True,
+                                labels={'skor_numeric': 'Skor Total', 'waktu': 'Waktu Update'}
+                            )
+                            fig.update_layout(yaxis_range=[0, 4.1], margin=dict(l=0, r=0, t=30, b=0))
+                            fig.add_hline(
+                                y=3.0, line_dash="dash", line_color="green",
+                                annotation_text="Batas Layak Sidang (3.0)", annotation_position="bottom right"
+                            )
+                            st.plotly_chart(fig, use_container_width=True)
                         
                         st.divider()
                         
@@ -598,8 +641,16 @@ def dashboard_dosen():
                 if mhs_terpilih:
                     nim_target = mhs_terpilih.split(" - ")[0]
                     ca1, ca2 = st.columns(2)
-                    if ca1.button("✅ Valid (Keu)", use_container_width=True): db.validasi_administrasi_dosen(nim_target, 'keuangan', 'Valid'); st.rerun()
-                    if ca2.button("✅ Valid (Akad)", use_container_width=True): db.validasi_administrasi_dosen(nim_target, 'akademik', 'Valid'); st.rerun()
+                    if ca1.button("✅ Valid (Keu)", use_container_width=True): 
+                        db.validasi_administrasi_dosen(nim_target, 'keuangan', 'Valid')
+                        st.toast('Administrasi Keuangan Valid!', icon='✅')
+                        import time; time.sleep(1.2)
+                        st.rerun()
+                    if ca2.button("✅ Valid (Akad)", use_container_width=True): 
+                        db.validasi_administrasi_dosen(nim_target, 'akademik', 'Valid')
+                        st.toast('Administrasi Akademik Valid!', icon='✅')
+                        import time; time.sleep(1.2)
+                        st.rerun()
         else: st.info("Belum ada dokumen.")
 
 def dashboard_mahasiswa():
@@ -706,7 +757,18 @@ def dashboard_mahasiswa():
 
                         jenis_input = st.selectbox("Jenis TA", options=["Skripsi", "Proyek"], index=default_jenis)
                         judul_input = st.text_area("Rencana Judul", value=default_judul)
-                        link_input = st.text_input("Link GDrive Dokumen Proposal (PDF)", value=default_link)
+                        
+                        import os
+                        import time
+                        # Tampilkan info file saat ini jika sedang mode edit
+                        if is_update and default_link:
+                            if default_link.startswith('http'):
+                                st.info(f"🔗 Link GDrive saat ini: {default_link}")
+                            else:
+                                st.info(f"📄 File PDF saat ini: {os.path.basename(default_link)}")
+                                
+                        file_input = st.file_uploader("Upload Dokumen Proposal (PDF)", type=["pdf"])
+                        link_input_manual = st.text_input("Atau masukkan Link GDrive (Jika ukuran file terlalu besar > 200MB)", value=default_link if (is_update and default_link.startswith('http')) else "")
                         
                         # Parameter fungsi disesuaikan dengan mode update/baru
                         list_mhs = db.get_mahasiswa_tersedia(cur_id if is_update else None)
@@ -715,18 +777,33 @@ def dashboard_mahasiswa():
                         submit_btn = st.form_submit_button("Ajukan Proposal" if not is_update else "Simpan Perubahan", type="primary")
                         
                         if submit_btn:
-                            if judul_input and link_input:
+                            file_path_to_save = default_link if is_update else ""
+                            
+                            # Prioritaskan file upload
+                            if file_input is not None:
+                                os.makedirs("uploads", exist_ok=True)
+                                timestamp = int(time.time())
+                                safe_filename = file_input.name.replace(" ", "_")
+                                file_path_to_save = os.path.join("uploads", f"{st.session_state.nim}_{timestamp}_{safe_filename}")
+                                # Simpan file
+                                with open(file_path_to_save, "wb") as f:
+                                    f.write(file_input.getbuffer())
+                            # Jika tidak ada file upload, cek link manual
+                            elif link_input_manual.strip() != "":
+                                file_path_to_save = link_input_manual.strip()
+
+                            if judul_input and file_path_to_save:
                                 if is_update:
-                                    db.update_pengajuan_ta(cur_id, judul_input, jenis_input, link_input)
+                                    db.update_pengajuan_ta(cur_id, judul_input, jenis_input, file_path_to_save)
                                     db.update_anggota_kelompok(cur_id, anggota_terpilih)
                                     st.session_state.edit_data = None
                                     st.success("Proposal berhasil diperbarui.")
                                 else:
-                                    db.simpan_pengajuan_baru(st.session_state.nim, judul_input, jenis_input, link_input, anggota_terpilih)
+                                    db.simpan_pengajuan_baru(st.session_state.nim, judul_input, jenis_input, file_path_to_save, anggota_terpilih)
                                     st.success("Proposal berhasil dikirim. Menunggu tinjauan dosen pembimbing.")
                                 st.rerun()
                             else:
-                                st.warning("Harap isi rencana judul dan link GDrive dokumen Anda!")
+                                st.warning("Harap isi rencana judul dan unggah dokumen PDF atau berikan link GDrive!")
                 
                 # Tombol Batal Edit jika sedang dalam mode update
                 if is_update:
@@ -752,10 +829,10 @@ def dashboard_mahasiswa():
                         
                         if row['nim_ketua'] == st.session_state.nim:
                             ca1, ca2 = c3.columns(2)
-                            if ca1.button("✏️", key=f"e_{row['id_ta']}", disabled=is_locked): 
+                            if ca1.button("✏️", key=f"e_{row['id_ta']}", disabled=is_locked, help="Edit Pengajuan Ini"): 
                                 st.session_state.edit_data = row
                                 st.rerun()
-                            if ca2.button("🗑️", key=f"d_{row['id_ta']}", disabled=is_locked): 
+                            if ca2.button("🗑️", key=f"d_{row['id_ta']}", disabled=is_locked, help="Hapus Pengajuan Ini"): 
                                 db.delete_pengajuan_ta(row['id_ta'])
                                 st.rerun()
                         
@@ -812,27 +889,89 @@ def dashboard_mahasiswa():
             
             with st.form("form_progress"):
                 catatan = st.text_area("Catatan Perkembangan", placeholder="Misal: Menyelesaikan revisi Bab 2...")
-                link_lap = st.text_input("Link GDrive Laporan Lengkap", value=data_ta['link_url'])
+                
+                import os
+                import time
+                import json
+                
+                # Cek versi dan histori
+                df_log = db.get_logbook_by_ta(id_ta_aktif)
+                versi_sekarang = len(df_log) + 1
+                histori_sebelumnya = None
+                
+                if not df_log.empty:
+                    st.info(f"📈 Ini adalah Draft V{versi_sekarang}. Terus tingkatkan kualitas dokumen Anda!")
+                    if 'rincian_skor_json' in df_log.columns and pd.notna(df_log.iloc[0]['rincian_skor_json']):
+                        histori_sebelumnya = df_log.iloc[0]['rincian_skor_json']
+                else:
+                    st.info(f"📝 Ini adalah Draft V1 (Pertama).")
+                
+                file_input_prog = st.file_uploader("Upload Laporan Lengkap (PDF)", type=["pdf"])
+                link_lap_manual = st.text_input("Atau masukkan Link GDrive (Opsional)", value=data_ta['link_url'] if str(data_ta['link_url']).startswith('http') else "")
                 
                 bisa_progres = db.cek_limit_harian(st.session_state.nim, "progress")
                 if not bisa_progres:
                     st.warning("⏳ Limit harian tercapai!")
                 
                 if st.form_submit_button("Kirim Progres & Analisis AI", type="primary", disabled=not bisa_progres):
-                    if bisa_progres and catatan and link_lap:
+                    file_path_to_save = data_ta['link_url']
+                    
+                    if file_input_prog is not None:
+                        os.makedirs("uploads", exist_ok=True)
+                        timestamp = int(time.time())
+                        safe_filename = file_input_prog.name.replace(" ", "_")
+                        file_path_to_save = os.path.join("uploads", f"{st.session_state.nim}_prog_{timestamp}_{safe_filename}")
+                        with open(file_path_to_save, "wb") as f:
+                            f.write(file_input_prog.getbuffer())
+                    elif link_lap_manual.strip() != "":
+                        file_path_to_save = link_lap_manual.strip()
+                        
+                    if bisa_progres and catatan and file_path_to_save:
                         with st.spinner("AI sedang menganalisis naskah Anda..."):
-                            teks_pdf = ai_reviewer.ekstrak_teks_dari_url(link_lap) 
-                            hasil_review = ai_reviewer.evaluasi_naskah_gemini(teks_pdf, data_ta['jenis_ta'], data_ta['judul'])
+                            if str(file_path_to_save).startswith('http'):
+                                teks_pdf = ai_reviewer.ekstrak_teks_dari_url(file_path_to_save) 
+                            else:
+                                teks_pdf = ai_reviewer.ekstrak_teks_pdf(file_path_to_save)
+                                
+                            hasil_review = ai_reviewer.evaluasi_naskah_gemini(teks_pdf, data_ta['jenis_ta'], data_ta['judul'], histori_sebelumnya)
                             
                             db.catat_limit_harian(st.session_state.nim, "progress")
-                            db.update_pengajuan_ta(id_ta_aktif, data_ta['judul'], data_ta['jenis_ta'], link_lap)
+                            db.update_pengajuan_ta(id_ta_aktif, data_ta['judul'], data_ta['jenis_ta'], file_path_to_save)
+                            
+                            rincian_json = json.dumps(hasil_review.get('rincian_skor', []))
+                            perbandingan = hasil_review.get('perbandingan_revisi', '')
+                            
                             db.add_logbook_entry(
                                 id_ta=id_ta_aktif, nim=st.session_state.nim, 
-                                aktivitas="Update Progress", catatan=catatan, link=link_lap, 
-                                skor_ai=hasil_review['skor_total'], kesimpulan_ai=hasil_review['kesimpulan']
+                                aktivitas=f"Update Progress V{versi_sekarang}", catatan=catatan, link=file_path_to_save, 
+                                skor_ai=hasil_review['skor_total'], kesimpulan_ai=hasil_review['kesimpulan'],
+                                versi=versi_sekarang, rincian_skor_json=rincian_json, perbandingan_ai=perbandingan
                             )
                             st.session_state.last_ai_review = hasil_review
                             st.rerun()
+
+            # --- GAMIFIKASI: TREN KUALITAS ---
+            df_log_gamify = db.get_logbook_by_ta(id_ta_aktif)
+            if not df_log_gamify.empty and 'versi' in df_log_gamify.columns:
+                df_valid = df_log_gamify[df_log_gamify['skor_ai'].notna()].copy()
+                if not df_valid.empty:
+                    df_valid['skor_numeric'] = df_valid['skor_ai'].str.split(" ").str[0].astype(float)
+                    df_chart = df_valid.sort_values(by='waktu')
+                    
+                    st.markdown("<br><b>📈 Tren Kualitas Naskah Anda</b>", unsafe_allow_html=True)
+                    df_chart['Draft'] = df_chart['versi'].apply(lambda x: f"V{x}")
+                    
+                    import plotly.express as px
+                    fig_mhs = px.line(
+                        df_chart, x='Draft', y='skor_numeric', markers=True,
+                        labels={'skor_numeric': 'Skor Total', 'Draft': 'Versi Revisi'}
+                    )
+                    fig_mhs.update_layout(yaxis_range=[0, 4.1], margin=dict(l=0, r=0, t=30, b=0))
+                    fig_mhs.add_hline(
+                        y=3.0, line_dash="dash", line_color="green",
+                        annotation_text="Batas Layak Sidang (3.0)", annotation_position="bottom right"
+                    )
+                    st.plotly_chart(fig_mhs, use_container_width=True)
 
             # --- 5. RENDER HASIL EVALUASI PROGRES (MANUSKRIP) ---
             if 'last_ai_review' in st.session_state:
@@ -857,6 +996,11 @@ def dashboard_mahasiswa():
                     s_judul_prog = hasil_review.get('saran_judul', '')
                     if s_judul_prog and s_judul_prog.lower() != "judul sudah representatif":
                         st.success(f"💡 **Saran Redaksi Judul (AI):** {s_judul_prog}")
+
+                    perbandingan = hasil_review.get('perbandingan_revisi', '')
+                    if perbandingan:
+                        st.markdown("---")
+                        st.success(f"🚀 **Gamifikasi / Perbandingan Versi:** {perbandingan}")
 
                     st.markdown("---")
                     st.markdown("##### 📋 Rincian Penilaian per Aspek")

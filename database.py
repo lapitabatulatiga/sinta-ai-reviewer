@@ -77,6 +77,20 @@ def init_db():
                     kesimpulan_ai TEXT DEFAULT NULL,       -- Kolom baru untuk Kesimpulan
                     waktu DATETIME DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (id_ta) REFERENCES pengajuan_ta(id_ta))''')
+                    
+    # Upgrade skema untuk Versioning
+    try:
+        c.execute("ALTER TABLE logbook ADD COLUMN versi INT DEFAULT 1")
+    except Exception:
+        pass
+    try:
+        c.execute("ALTER TABLE logbook ADD COLUMN rincian_skor_json TEXT DEFAULT NULL")
+    except Exception:
+        pass
+    try:
+        c.execute("ALTER TABLE logbook ADD COLUMN perbandingan_ai TEXT DEFAULT NULL")
+    except Exception:
+        pass
     
     # 8. Tabel Chat/Diskusi (Tambahkan di bawah tabel logbook)
     c.execute('''CREATE TABLE IF NOT EXISTS chat_diskusi (
@@ -414,15 +428,14 @@ def validasi_administrasi_dosen(nim, jenis, status_baru):
 # ==========================================
 # FUNGSI LOGBOOK (PROGRESS TA & AI EVALUATION)
 # ==========================================
-def add_logbook_entry(id_ta, nim, aktivitas, catatan="", link="", skor_ai=None, kesimpulan_ai=None):
+def add_logbook_entry(id_ta, nim, aktivitas, catatan="", link="", skor_ai=None, kesimpulan_ai=None, versi=1, rincian_skor_json=None, perbandingan_ai=None):
     conn = get_connection()
     c = conn.cursor()
     try:
-        # Menambahkan parameter skor_ai dan kesimpulan_ai ke dalam query MySQL
         c.execute("""INSERT INTO logbook 
-                     (id_ta, nim_user, aktivitas, catatan, link_dokumen, skor_ai, kesimpulan_ai)
-                     VALUES (%s, %s, %s, %s, %s, %s, %s)""", 
-                  (int(id_ta), str(nim), aktivitas, catatan, link, skor_ai, kesimpulan_ai))
+                     (id_ta, nim_user, aktivitas, catatan, link_dokumen, skor_ai, kesimpulan_ai, versi, rincian_skor_json, perbandingan_ai)
+                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", 
+                  (int(id_ta), str(nim), aktivitas, catatan, link, skor_ai, kesimpulan_ai, int(versi), rincian_skor_json, perbandingan_ai))
         conn.commit()
         return True
     except mysql.connector.Error as e:
@@ -434,9 +447,8 @@ def add_logbook_entry(id_ta, nim, aktivitas, catatan="", link="", skor_ai=None, 
 def get_logbook_by_ta(id_ta):
     conn = get_connection()
     import pandas as pd
-    # Tambahkan link_dokumen ke dalam query SELECT
     query = """
-        SELECT waktu, nim_user, aktivitas, catatan, link_dokumen, skor_ai, kesimpulan_ai
+        SELECT waktu, nim_user, aktivitas, catatan, link_dokumen, skor_ai, kesimpulan_ai, versi, rincian_skor_json, perbandingan_ai
         FROM logbook WHERE id_ta = %s ORDER BY waktu DESC
     """
     df = pd.read_sql_query(query, conn, params=(int(id_ta),))
